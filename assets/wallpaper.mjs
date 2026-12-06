@@ -1,11 +1,12 @@
 import {
   BoxGeometry,
+  Color,
   DynamicDrawUsage,
   InstancedMesh,
   Matrix4,
-  MeshBasicMaterial,
   OrthographicCamera,
   Scene,
+  ShaderMaterial,
   WebGLRenderer,
 } from './vendor/three.module.min.js';
 import { buildPortrait, portraitClip } from './portrait.mjs';
@@ -13,21 +14,19 @@ import { buildPortrait, portraitClip } from './portrait.mjs';
 const depthOffset = 0.35;
 
 export function pointerFootprint(x, y, size) {
-  const halfSide = size * 0.68;
+  const radius = size / 2;
   return {
-    x, y, radius: size / 2,
-    left: x - halfSide, top: y - halfSide, right: x + halfSide, bottom: y + halfSide,
+    x, y, radius,
+    left: x - radius, top: y - radius, right: x + radius, bottom: y + radius,
   };
 }
 
 export function pointerLift(footprint, left, top, width, height) {
   const right = left + width;
   const bottom = top + height;
-  if (right <= footprint.left || left >= footprint.right || bottom <= footprint.top || top >= footprint.bottom) return 0;
-
   const dx = footprint.x - Math.max(left, Math.min(footprint.x, right));
   const dy = footprint.y - Math.max(top, Math.min(footprint.y, bottom));
-  return dx * dx + dy * dy < footprint.radius * footprint.radius ? 4 : 2;
+  return dx * dx + dy * dy < footprint.radius * footprint.radius ? 4 : 0;
 }
 
 class Wallpaper {
@@ -41,8 +40,28 @@ class Wallpaper {
     this.camera = new OrthographicCamera(0, 1, 0, -1, 0.1, 1024);
     this.camera.position.z = 512;
     this.geometry = new BoxGeometry();
-    this.materials = [0x292929, 0x151515, 0x353535, 0x191919, 0x454545, 0x111111]
-      .map(color => new MeshBasicMaterial({ color }));
+    this.wallMaterial = new ShaderMaterial({
+      uniforms: { outlineColor: { value: new Color(0x292929) } },
+      vertexShader: /* glsl */ `
+        varying vec2 faceUv;
+
+        void main() {
+          faceUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec2 faceUv;
+        uniform vec3 outlineColor;
+
+        void main() {
+          vec2 edgeDistance = min(faceUv, 1.0 - faceUv) / max(fwidth(faceUv), vec2(0.0001));
+          float outline = 1.0 - smoothstep(0.15, 1.05, min(edgeDistance.x, edgeDistance.y));
+          gl_FragColor = vec4(outlineColor * outline, 1.0);
+          #include <colorspace_fragment>
+        }
+      `,
+    });
     this.lifts = new Map();
     this.matrix = new Matrix4();
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -152,7 +171,7 @@ class Wallpaper {
         this.scene.remove(this.wallMesh);
         this.wallMesh.dispose();
       }
-      this.wallMesh = new InstancedMesh(this.geometry, this.materials, tiles.length * 2);
+      this.wallMesh = new InstancedMesh(this.geometry, this.wallMaterial, tiles.length * 2);
       this.wallMesh.frustumCulled = false;
       this.wallMesh.instanceMatrix.setUsage(DynamicDrawUsage);
       this.scene.add(this.wallMesh);
@@ -238,21 +257,18 @@ portrait.decode().then(() => wallpaper.showPortrait(portrait)).catch(() => {
 });
 
 const wall = document.querySelector('.wallpaper');
-const pointerElement = document.querySelector('#wall-pointer');
+const pointerSize = document.querySelector('#pointer-size');
 
 wall.addEventListener('pointermove', event => {
   if (event.pointerType !== 'mouse' || !wallpaper.renderer) return;
 
   const { clientX: x, clientY: y } = event;
-  pointerElement.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
-  pointerElement.hidden = false;
   wall.classList.add('has-custom-pointer');
-  wallpaper.setPointer({ x, y, element: pointerElement });
+  wallpaper.setPointer({ x, y, element: pointerSize });
 });
 
 function clearPointer() {
-  if (pointerElement.hidden) return;
-  pointerElement.hidden = true;
+  if (!wallpaper.pointer) return;
   wall.classList.remove('has-custom-pointer');
   wallpaper.setPointer(null);
 }
