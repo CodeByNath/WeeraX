@@ -3,15 +3,19 @@ import {
   Color,
   DynamicDrawUsage,
   InstancedMesh,
+  MathUtils,
   Matrix4,
   OrthographicCamera,
   Scene,
   ShaderMaterial,
   WebGLRenderer,
 } from './vendor/three.module.min.js';
-import { buildPortrait, portraitClip } from './portrait.mjs';
+import { buildPortrait, portraitClip, positionPortraitTile } from './portrait.mjs';
 
 const depthOffset = 0.35;
+const rippleDuration = 340;
+const rippleSpeed = 0.24;
+const rippleSpacing = 14;
 
 export function pointerFootprint(x, y, size) {
   const radius = size / 2;
@@ -109,16 +113,30 @@ class Wallpaper {
 
   setPointer(pointer) {
     this.pointer = pointer;
+    if (!pointer) {
+      this.previousPointer = null;
+      this.lastRippleOrigin = null;
+    }
     this.pointerChanged = true;
     this.scheduleRender();
   }
 
-  updatePointerTargets() {
+  updatePointerTargets(time) {
     for (const lift of this.lifts.values()) lift.target = 0;
     if (!this.pointer) return;
 
     const { x, y, element } = this.pointer;
-    const footprint = pointerFootprint(x, y, element.getBoundingClientRect().width);
+    const size = element.getBoundingClientRect().width;
+    const previous = this.previousPointer ?? this.pointer;
+    const dx = x - previous.x;
+    const dy = y - previous.y;
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / Math.max(1, size / 4)));
+    for (let step = 1; step <= steps; step++) {
+      this.emitPortraitRipple(previous.x + dx * step / steps, previous.y + dy * step / steps, time);
+    }
+    this.previousPointer = this.pointer;
+
+    const footprint = pointerFootprint(x, y, size);
     const maxOffset = (this.portrait?.maxDepth ?? 0) * depthOffset;
     const firstColumn = Math.max(0, Math.floor((footprint.left - maxOffset) / this.tileWidth));
     const lastColumn = Math.min(Math.ceil(this.width / this.tileWidth), Math.ceil(footprint.right / this.tileWidth));
@@ -128,6 +146,7 @@ class Wallpaper {
     for (let row = firstRow; row < lastRow; row++) {
       for (let column = firstColumn; column < lastColumn; column++) {
         const relief = this.portrait?.locations.get(`${column},${row}`);
+        if (relief && !this.reducedMotion.matches) continue;
         const offset = (relief?.depth ?? 0) * depthOffset;
         const lift = pointerLift(footprint, column * this.tileWidth + offset, row * this.tileHeight - offset, this.tileWidth, this.tileHeight);
         if (lift) this.getLift(column, row).target = lift;
@@ -135,7 +154,39 @@ class Wallpaper {
     }
   }
 
-  advanceLifts(elapsed) {
+  emitPortraitRipple(x, y, time) {
+    if (!this.portrait || this.reducedMotion.matches) return;
+    const previous = this.lastRippleOrigin;
+    if (previous && Math.hypot(x - previous.x, y - previous.y) < rippleSpacing) return;
+    this.lastRippleOrigin = { x, y };
+
+    const radius = MathUtils.clamp(Math.min(this.width, this.height) * 0.1, 34, 60);
+    const maxOffset = this.portrait.maxDepth * depthOffset;
+    const firstColumn = Math.max(0, Math.floor((x - radius - maxOffset) / this.tileWidth));
+    const lastColumn = Math.min(Math.ceil(this.width / this.tileWidth), Math.ceil((x + radius) / this.tileWidth));
+    const firstRow = Math.max(0, Math.floor((y - radius) / this.tileHeight));
+    const lastRow = Math.min(Math.ceil(this.height / this.tileHeight), Math.ceil((y + radius + maxOffset) / this.tileHeight));
+
+    for (let row = firstRow; row < lastRow; row++) {
+      for (let column = firstColumn; column < lastColumn; column++) {
+        const tile = this.portrait.locations.get(`${column},${row}`);
+        if (!tile) continue;
+        const offset = tile.depth * depthOffset;
+        const distance = Math.hypot(x - (column + 0.5) * this.tileWidth - offset, y - (row + 0.5) * this.tileHeight + offset);
+        if (distance >= radius) continue;
+
+        const lift = this.getLift(column, row);
+        const ripples = lift.ripples ??= [];
+        const arrival = time + distance / rippleSpeed;
+        const height = 16 * (1 - distance / radius);
+        if (!ripples.some(ripple => Math.abs(ripple.arrival - arrival) < 32 && ripple.height >= height)) {
+          ripples.push({ arrival, height });
+        }
+      }
+    }
+  }
+
+  advanceLifts(elapsed, time) {
     let moving = false;
     const wallTiles = [];
     for (const [key, lift] of this.lifts) {
@@ -147,13 +198,26 @@ class Wallpaper {
 
       const relief = this.portrait?.locations.get(key);
       if (relief) {
-        this.positionTile(lift, relief.depth + lift.depth, 0.34);
+        let rippleHeight = 0;
+        if (lift.ripples) {
+          lift.ripples = this.reducedMotion.matches ? [] : lift.ripples.filter(ripple => time < ripple.arrival + rippleDuration);
+          // Overlapping waves share the same tile without adding their heights together.
+          for (const { arrival, height } of lift.ripples) {
+            const phase = (time - arrival) / rippleDuration;
+            const rise = MathUtils.smoothstep(phase, 0, 0.24);
+            const settle = MathUtils.smoothstep(phase, 0.24, 1);
+            rippleHeight = Math.max(rippleHeight, height * rise * (1 - settle));
+          }
+        }
+        positionPortraitTile(this.matrix, relief, this.tileWidth, this.tileHeight, lift.depth, rippleHeight);
         this.portrait.mesh.setMatrixAt(relief.index, this.matrix);
         this.portrait.mesh.instanceMatrix.needsUpdate = true;
       } else if (lift.depth) {
         wallTiles.push(lift);
       }
-      if (lift.depth === 0 && target === 0) this.lifts.delete(key);
+      const rippling = Boolean(lift.ripples?.length);
+      moving ||= rippling;
+      if (lift.depth === 0 && target === 0 && !rippling) this.lifts.delete(key);
     }
     this.updateWallTiles(wallTiles);
     return moving;
@@ -233,14 +297,15 @@ class Wallpaper {
         }
         this.portrait = buildPortrait(this.portraitImage, width, height, this.tileWidth, this.tileHeight, this.geometry);
         this.scene.add(this.portrait.mesh);
+        for (const lift of this.lifts.values()) lift.ripples = undefined;
       }
 
       if (this.pointerChanged || resized || rebuildPortrait) {
-        this.updatePointerTargets();
+        this.updatePointerTargets(time);
         this.pointerChanged = false;
       }
       const elapsed = this.reducedMotion.matches ? Infinity : Math.min((time - (this.lastFrameTime ?? time - 16.7)) / 1000, 0.04);
-      const moving = this.advanceLifts(elapsed);
+      const moving = this.advanceLifts(elapsed, time);
       this.renderer.render(this.scene, this.camera);
       this.lastFrameTime = moving ? time : null;
       if (moving) this.scheduleRender();

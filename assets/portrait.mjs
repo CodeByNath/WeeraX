@@ -59,8 +59,16 @@ export function portraitTile(x, y, luminance) {
   const value = luminance / 255;
   return {
     brightness: Math.min(1, value ** 0.88 * 1.08),
+    fill: 0.4 + 0.53 * Math.sqrt(value),
     depth: 1 + value * 3 + Math.sqrt(head) * 11 + Math.sqrt(torso) * 6,
   };
+}
+
+export function positionPortraitTile(matrix, tile, width, height, lift = 0, ripple = 0) {
+  const { column, row, depth, fill } = tile;
+  const thickness = depth + lift;
+  matrix.makeScale(width * fill, height * fill, thickness);
+  matrix.setPosition((column + 0.5) * width, -(row + 0.5) * height, thickness / 2 + ripple);
 }
 
 export function buildPortrait(image, width, height, tileWidth, tileHeight, geometry) {
@@ -90,13 +98,13 @@ export function buildPortrait(image, width, height, tileWidth, tileHeight, geome
   const color = new Color();
   const locations = new Map();
   let maxDepth = 0;
-  tiles.forEach(({ column, row, brightness, depth }, index) => {
-    matrix.makeScale(tileWidth - 0.34, tileHeight - 0.34, depth);
-    matrix.setPosition((column + 0.5) * tileWidth, -(row + 0.5) * tileHeight, depth / 2);
+  tiles.forEach((tile, index) => {
+    const { column, row, brightness, depth } = tile;
+    positionPortraitTile(matrix, tile, tileWidth, tileHeight);
     mesh.setMatrixAt(index, matrix);
     color.setRGB(brightness, brightness, brightness).convertSRGBToLinear();
     mesh.setColorAt(index, color);
-    locations.set(`${column},${row}`, { index, depth });
+    locations.set(`${column},${row}`, { ...tile, index });
     maxDepth = Math.max(maxDepth, depth);
   });
   mesh.frustumCulled = false;
