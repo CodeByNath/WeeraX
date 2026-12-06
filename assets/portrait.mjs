@@ -3,6 +3,36 @@ import { Color, DynamicDrawUsage, InstancedMesh, Matrix4, MeshBasicMaterial } fr
 const portraitMaterials = [0x858585, 0x707070, 0xc8c8c8, 0x626262, 0xffffff, 0x525252]
   .map(color => new MeshBasicMaterial({ color }));
 
+// The figure's outline in the original reference image, clockwise from the hair.
+const portraitOutline = [
+  [779, 38], [808, 30], [846, 34], [877, 48], [896, 70], [909, 97], [924, 125],
+  [922, 165], [914, 185], [924, 192], [924, 216], [910, 244], [889, 257],
+  [879, 282], [883, 296], [892, 311], [894, 331], [928, 344], [981, 361],
+  [1020, 383], [1045, 415], [1058, 454], [1067, 510], [1077, 555],
+  [1100, 629], [1110, 669], [1093, 721], [1075, 759], [1050, 803],
+  [1034, 843], [1025, 886], [1022, 941], [563, 941], [558, 895],
+  [547, 864], [531, 828], [520, 795], [502, 759], [488, 729],
+  [476, 687], [475, 652], [482, 612], [507, 562], [525, 508],
+  [532, 463], [552, 421], [579, 390], [609, 367], [647, 349],
+  [699, 336], [734, 325], [744, 304], [752, 290], [749, 268],
+  [729, 247], [720, 220], [721, 192], [732, 181], [720, 165],
+  [719, 135], [727, 106], [743, 77], [762, 57],
+].map(([x, y]) => [x / 1672, y / 941]);
+
+export const portraitClip = `polygon(${portraitOutline.map(([x, y]) => `${x * 100}% ${y * 100}%`).join(', ')})`;
+
+function insidePortrait(x, y) {
+  let inside = false;
+  for (let index = 0, previous = portraitOutline.length - 1; index < portraitOutline.length; previous = index++) {
+    const [startX, startY] = portraitOutline[previous];
+    const [endX, endY] = portraitOutline[index];
+    if ((startY > y) !== (endY > y) && x < startX + (endX - startX) * (y - startY) / (endY - startY)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 export function portraitFrame(width, height, tileWidth, tileHeight, aspectRatio) {
   const frameWidth = Math.min(width / 0.58, height * 0.96 * aspectRatio);
   const columns = Math.max(1, Math.round(frameWidth / tileWidth));
@@ -19,6 +49,8 @@ export function portraitFrame(width, height, tileWidth, tileHeight, aspectRatio)
 }
 
 export function portraitTile(x, y, luminance) {
+  if (luminance < 14 || !insidePortrait(x, y)) return null;
+
   const head = Math.max(0, 1 - ((x - 0.491) / 0.073) ** 2 - ((y - 0.204) / 0.183) ** 2);
   const torso = Math.max(0, 1 - ((x - 0.477) / 0.201) ** 2 - ((y - 0.77) / 0.48) ** 2);
   const figure = Math.max(head, torso);

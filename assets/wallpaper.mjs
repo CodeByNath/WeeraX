@@ -8,37 +8,15 @@ import {
   Scene,
   WebGLRenderer,
 } from './vendor/three.module.min.js';
-import { buildPortrait } from './portrait.mjs';
+import { buildPortrait, portraitClip } from './portrait.mjs';
 
-const arrowOutline = [
-  [0, 0], [0.72, 0.59], [0.40, 0.59], [0.56, 0.93],
-  [0.40, 1], [0.24, 0.66], [0, 0.88],
-];
 const depthOffset = 0.35;
 
-function clipPolygon(points, axis, edge, direction) {
-  const result = [];
-  for (let index = 0; index < points.length; index++) {
-    const start = points[index];
-    const end = points[(index + 1) % points.length];
-    const startInside = (start[axis] - edge) * direction >= 0;
-    const endInside = (end[axis] - edge) * direction >= 0;
-    if (startInside) result.push(start);
-    if (startInside !== endInside) {
-      const ratio = (edge - start[axis]) / (end[axis] - start[axis]);
-      result.push([start[0] + (end[0] - start[0]) * ratio, start[1] + (end[1] - start[1]) * ratio]);
-    }
-  }
-  return result;
-}
-
 export function pointerFootprint(x, y, size) {
-  const side = size * 1.36;
-  const left = x + size * 0.36 - side / 2;
-  const top = y + size * 0.5 - side / 2;
+  const halfSide = size * 0.68;
   return {
-    left, top, right: left + side, bottom: top + side,
-    arrow: arrowOutline.map(([u, v]) => [x + u * size, y + v * size]),
+    x, y, radius: size / 2,
+    left: x - halfSide, top: y - halfSide, right: x + halfSide, bottom: y + halfSide,
   };
 }
 
@@ -47,15 +25,9 @@ export function pointerLift(footprint, left, top, width, height) {
   const bottom = top + height;
   if (right <= footprint.left || left >= footprint.right || bottom <= footprint.top || top >= footprint.bottom) return 0;
 
-  let overlap = clipPolygon(footprint.arrow, 0, left, 1);
-  overlap = clipPolygon(overlap, 0, right, -1);
-  overlap = clipPolygon(overlap, 1, top, 1);
-  overlap = clipPolygon(overlap, 1, bottom, -1);
-  const area = overlap.reduce((sum, point, index) => {
-    const next = overlap[(index + 1) % overlap.length];
-    return sum + point[0] * next[1] - next[0] * point[1];
-  }, 0);
-  return Math.abs(area) > 0.00001 ? 4 : 2;
+  const dx = footprint.x - Math.max(left, Math.min(footprint.x, right));
+  const dy = footprint.y - Math.max(top, Math.min(footprint.y, bottom));
+  return dx * dx + dy * dy < footprint.radius * footprint.radius ? 4 : 2;
 }
 
 class Wallpaper {
@@ -260,27 +232,27 @@ class Wallpaper {
 export const wallpaper = new Wallpaper(document.querySelector('#tile-lifts'));
 
 const portrait = document.querySelector('#portrait-reference');
+portrait.style.clipPath = portraitClip;
 portrait.decode().then(() => wallpaper.showPortrait(portrait)).catch(() => {
   portrait.hidden = false;
 });
 
 const wall = document.querySelector('.wallpaper');
-const pointerArrow = document.querySelector('#wall-pointer');
-pointerArrow.style.clipPath = `polygon(${arrowOutline.map(([x, y]) => `${x * 100}% ${y * 100}%`).join(', ')})`;
+const pointerElement = document.querySelector('#wall-pointer');
 
 wall.addEventListener('pointermove', event => {
   if (event.pointerType !== 'mouse' || !wallpaper.renderer) return;
 
   const { clientX: x, clientY: y } = event;
-  pointerArrow.style.transform = `translate(${x}px, ${y}px)`;
-  pointerArrow.hidden = false;
+  pointerElement.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+  pointerElement.hidden = false;
   wall.classList.add('has-custom-pointer');
-  wallpaper.setPointer({ x, y, element: pointerArrow });
+  wallpaper.setPointer({ x, y, element: pointerElement });
 });
 
 function clearPointer() {
-  if (pointerArrow.hidden) return;
-  pointerArrow.hidden = true;
+  if (pointerElement.hidden) return;
+  pointerElement.hidden = true;
   wall.classList.remove('has-custom-pointer');
   wallpaper.setPointer(null);
 }
